@@ -157,6 +157,38 @@ def cmd_run_regex(a):
     print("wrote", a.out)
 
 
+def cmd_catalogue(a):
+    gold = read_jsonl(a.gold)
+    masked = load_masked(a.masked, a.index)
+    failures = []
+    per_label = defaultdict(int)
+    for row in gold:
+        output = masked.get(row['id'])
+        if output is None:
+            continue
+        for span in row['spans']:
+            value = row['text'][span['start']:span['end']]
+            if visible(value, span['label'], output):
+                per_label[span['label']] += 1
+                if len(failures) < a.limit:
+                    failures.append({
+                        'prompt_id': row['id'],
+                        'label': span['label'],
+                        'value': value,
+                        'prompt': row['text'],
+                        'masked': output,
+                        'style': row.get('style', '?'),
+                        'lang': row.get('lang', '?'),
+                    })
+    os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
+    with open(a.out, 'w', encoding='utf-8') as f:
+        json.dump(failures, f, ensure_ascii=False, indent=2)
+    print(f"wrote {len(failures)} failure examples to {a.out}")
+    print('leaked entities by label:')
+    for label, count in sorted(per_label.items(), key=lambda item: (-item[1], item[0])):
+        print(f"  {label:<16} {count}")
+
+
 def cmd_run_hybrid(a):
     from baseline_regex import predict
     from infer import clean, mask
@@ -202,13 +234,20 @@ def main():
     h = sub.add_parser("run-hybrid")
     h.add_argument("--gold", required=True)
     h.add_argument("--out", required=True)
+    c = sub.add_parser("catalogue")
+    c.add_argument("--gold", required=True)
+    c.add_argument("--masked", required=True)
+    c.add_argument("--index")
+    c.add_argument("--out", required=True)
+    c.add_argument("--limit", type=int, default=15)
     o = sub.add_parser("run-ours")
     o.add_argument("--gold", required=True)
     o.add_argument("--model", required=True)
     o.add_argument("--out", required=True)
     a = ap.parse_args()
     {"export": cmd_export, "score": cmd_score, "run-regex": cmd_run_regex,
-     "run-hybrid": cmd_run_hybrid, "run-ours": cmd_run_ours}[a.cmd](a)
+     "run-hybrid": cmd_run_hybrid, "catalogue": cmd_catalogue,
+     "run-ours": cmd_run_ours}[a.cmd](a)
 
 
 if __name__ == "__main__":
