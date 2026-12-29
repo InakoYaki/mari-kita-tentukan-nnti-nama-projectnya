@@ -143,10 +143,62 @@ def _valid(label, v):
     return True
 
 
+def _detect_rule_entities(text):
+    """Detect Indonesian formats and credentials missed by the model."""
+    found = []
+    patterns = (
+        ("EMAIL", r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"),
+        ("API_KEY_TOKEN", r"(?:sk-[A-Za-z0-9]{32}|ghp_[A-Za-z0-9]{36}|AKIA[A-Z0-9]{16})"),
+        ("AKTA_LAHIR", r"\b\d{4}-(?:LU|LT)-\d{8}-\d{4}\b"),
+        ("IP_ADDRESS", r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])"),
+        ("PHONE", r"\(\d{3}\) \d{3}-\d{4}"),
+        ("NPWP_15", r"\b\d{2}\.(?:\d{3}\.){2}\d-(?:\d{3}\.)\d{3}\b|\b\d{15}\b"),
+        ("PHONE_ID", r"(?<![\d+])(?:\+62|62|0)\s?8\d{2}[\s-]?\d{3,4}[\s-]?\d{3,5}(?!\d)"),
+        ("PASSPORT", r"(?<![A-Za-z0-9])[A-Z]\d{7}(?![A-Za-z0-9])"),
+    )
+    for label, pattern in patterns:
+        for m in re.finditer(pattern, text):
+            found.append({"label": label, "start": m.start(), "end": m.end()})
+
+    cue_patterns = (
+        ("BPJS", r"(?i)\bbpjs(?:\s+(?:gue|saya|kesehatan))?\s*(?:=|:)?\s*([\d\s-]{13,20})"),
+        ("STNK_SERIAL", r"(?i)\b(?:no(?:mor)?(?:\s+seri)?\s+)?stnk\b[^\d]*(\d{8})"),
+        ("BANK_ACCOUNT", r"(?i)\b(?:rekening|rek|account(?:\s+number)?|nomor\s+rekening)\b[^\d]*(\d{10,12})"),
+        ("PASSWORD", r"(?i)\b(?:password|pass)\b\s*(?:=|:|to)?\s*'?([^\s',]+)'?"),
+        ("USERNAME", r"(?i)\b(?:username|user)\b\s*(?:=|:)\s*([\w.@]+)"),
+        ("CREDIT_CARD", r"(?i)\b(?:kartu\s+kredit|credit\s+card|cc|card\s+number)\b[^\d]*((?:\d[ -]?){16})"),
+        ("PERSON", r"(?i)\b(?:atas\s+nama|nama(?:\s+(?:gue|saya|nya))?|namanya|a\.n\.|name)\b\s*:?[ \t]+([A-Z][A-Za-z]+(?:[ \t]+[A-Z][A-Za-z]+)?)"),
+        ("PERSON", r"(?i)\b(?:Pak|Bu|Mas|Mbak)\s+([A-Z][A-Za-z]+(?:[ \t]+[A-Z][A-Za-z]+)?)"),
+    )
+    for label, pattern in cue_patterns:
+        for m in re.finditer(pattern, text):
+            value = m.group(1)
+            if label in ("BPJS", "STNK_SERIAL", "BANK_ACCOUNT"):
+                digits = re.sub(r"\D", "", value)
+                start = m.start(1) + value.find(digits) if digits else m.start(1)
+                found.append({"label": label, "start": start, "end": start + len(digits)})
+            else:
+                found.append({"label": label, "start": m.start(1), "end": m.end(1)})
+
+    for m in re.finditer(r"\b\d{16}\b", text):
+        back = text[max(0, m.start() - 25):m.start()].lower()
+        if re.search(r"\b(?:kartu\s+kredit|credit\s+card|cc|card\s+number)\b", back):
+            continue
+        label = "NIK"
+        for word, lab in (("npwp", "NPWP_NIK"), ("sim", "SIM_NIK"), ("kk", "KK"), ("nik", "NIK"), ("ktp", "NIK")):
+            if re.search(rf"\b{word}\b", back):
+                label = lab
+                break
+        found.append({"label": label, "start": m.start(), "end": m.end()})
+
+    return found
+
+
 def clean(text, entities):
-    """Merge split numbers, trim punctuation, drop word fragments and invalid values,
+    """Merge split numbers, trim punctuation, add rule detections missed by the model,
     and use cue words (npwp / sim / kk / nik) to label 16-digit numbers."""
-    ents = sorted((dict(e) for e in entities), key=lambda e: e["start"])
+    ents = sorted([dict(e) for e in entities] + _detect_rule_entities(text),
+                  key=lambda e: (e["start"], -(e["end"] - e["start"])))
     merged = []
     for e in ents:                                    # 1) join touching digit-like spans
         if (merged and e["label"] in DIGIT_LABELS and merged[-1]["label"] in DIGIT_LABELS
@@ -167,13 +219,24 @@ def clean(text, entities):
            (t < len(text) and _wordchar(text[t - 1]) and _wordchar(text[t])):
             continue                                  # 3) starts or ends inside a word
         label, value = e["label"], text[s:t]
+        back = text[max(0, s - 25):s].lower()
         if label in FAMILY16 and len(_digits(value)) == 16:       # 4) label by cue word
-            back = text[max(0, s - 25):s].lower()
             for word, lab in _CUES16:
                 if re.search(rf"\b{word}\b", back):
                     label = lab
                     break
+        cue_required = (
+            (label in FAMILY16 and not any(re.search(rf"\b{word}\b", back)
+                                           for word, _ in _CUES16))
+            or (label == "BPJS" and not re.search(r"\bbpjs\b", back))
+            or (label == "STNK_SERIAL" and not re.search(r"\bstnk\b", back))
+            or (label == "BANK_ACCOUNT" and not re.search(r"\b(?:rekening|rek|account)\b", back))
+        )
+        if cue_required:
+            continue
         if _valid(label, value):                      # 5) validators
+            if out and s < out[-1]["end"] and t > out[-1]["start"]:
+                continue
             out.append({"label": label, "start": s, "end": t})
     return out
 

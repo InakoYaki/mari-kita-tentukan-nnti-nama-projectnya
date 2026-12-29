@@ -420,7 +420,7 @@ SLOT = re.compile(r"\{([A-Z_0-9]+)\}")
 
 
 def fill(template, rng, split, style):
-    text, spans, cursor = "", [], 0
+    text, spans, negatives, cursor = "", [], [], 0
     for m in SLOT.finditer(template):
         text += template[cursor:m.start()]
         slot = m.group(1)
@@ -428,6 +428,8 @@ def fill(template, rng, split, style):
         label, attr = SLOT_LABEL.get(slot, (slot, None))
         if label in LOWERABLE and style == "informal" and rng.random() < 0.5:
             val = val.lower()
+        if slot in ("NEG8", "NEG13", "NEG16"):
+            negatives.append({"label": "NEG", "start": len(text), "end": len(text) + len(val)})
         if label in LABELS:
             span = {"label": label, "start": len(text), "end": len(text) + len(val)}
             if attr:
@@ -436,7 +438,7 @@ def fill(template, rng, split, style):
         text += val
         cursor = m.end()
     text += template[cursor:]
-    return text, spans
+    return text, spans, negatives
 
 
 def build(split, n, rng, compose_share=0.7):
@@ -446,11 +448,13 @@ def build(split, n, rng, compose_share=0.7):
             (lang, style, tpl), kind = compose(rng, split), "composed"
         else:
             (lang, style, tpl), kind = rng.choice(TEMPLATES[split]), "template"
-        text, spans = fill(tpl, rng, split, style)
+        text, spans, negatives = fill(tpl, rng, split, style)
         for sp in spans:
             assert 0 <= sp["start"] < sp["end"] <= len(text)
+        for sp in negatives:
+            assert 0 <= sp["start"] < sp["end"] <= len(text)
         rows.append({"id": f"{split}-{i:05d}", "split": split, "lang": lang, "style": style,
-                     "kind": kind, "text": text, "spans": spans})
+                     "kind": kind, "text": text, "spans": spans, "negatives": negatives})
     return rows
 
 
